@@ -82,16 +82,7 @@ async function upsertRest(url: string, payload: unknown[], headers: Record<strin
   }
 }
 
-async function backendContext(req: Request, companyName: string): Promise<Context | null> {
-  const authorization = req.headers.get("authorization"); const supabaseUrl = Deno.env.get("SUPABASE_URL"); const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
-  if (!authorization || !supabaseUrl || !anonKey) return null;
-  const headers = { apikey: anonKey, Authorization: authorization, "Content-Type": "application/json" };
-  const userResponse = await fetch(`${supabaseUrl}/auth/v1/user`, { headers }); if (!userResponse.ok) return null;
-  const user = await userResponse.json() as { id?: string }; if (!user.id) return null;
-  const nameFilter = companyName.trim() ? `&name=eq.${encodeURIComponent(companyName.trim())}` : "";
-  const rows = await restRows(`${supabaseUrl}/rest/v1/model3_companies?owner_id=eq.${encodeURIComponent(user.id)}${nameFilter}&select=id,name,tally_guid,sync_mode,synced_from,synced_to,synced_at&order=synced_at.desc&limit=1`, headers);
-  return rows[0]?.id ? { supabaseUrl, headers, userId: user.id, company: rows[0] } : null;
-}
+async function backendContext(req: Request, companyName: string): Promise<Context | null> { const authorization = req.headers.get("authorization"); const supabaseUrl = Deno.env.get("SUPABASE_URL"); const anonKey = Deno.env.get("SUPABASE_ANON_KEY"); if (!authorization || !supabaseUrl || !anonKey) return null; const headers = { apikey: anonKey, Authorization: authorization, "Content-Type": "application/json" }; const userResponse = await fetch(`${supabaseUrl}/auth/v1/user`, { headers }); if (!userResponse.ok) return null; const user = await userResponse.json() as { id?: string }; if (!user.id) return null; const rows = await restRows(`${supabaseUrl}/rest/v1/model3_companies?owner_id=eq.${encodeURIComponent(user.id)}&select=id,name,tally_guid,sync_mode,synced_from,synced_to,synced_at&order=synced_at.desc&limit=100`, headers); const requested = normalize(companyName); const exact = requested ? rows.find((row) => normalize(row.name) === requested) : undefined; const compatible = requested ? rows.find((row) => { const stored = normalize(row.name); return stored.includes(requested) || requested.includes(stored); }) : undefined; const company = exact || compatible || rows[0]; return company?.id ? { supabaseUrl, headers, userId: user.id, company } : null; }
 function tableUrl(context: Context, table: string, filters: string, select: string, order = "") { return `${context.supabaseUrl}/rest/v1/${table}?company_id=eq.${encodeURIComponent(String(context.company.id))}${filters}${select ? `&select=${encodeURIComponent(select)}` : ""}${order ? `&order=${order}` : ""}`; }
 
 async function loadBackendPlanContext(req: Request, body: Row) {
