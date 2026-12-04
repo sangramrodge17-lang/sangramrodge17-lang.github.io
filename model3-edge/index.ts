@@ -10,7 +10,7 @@ const jsonHeaders = { ...corsHeaders, "Content-Type": "application/json; charset
 const reports = new Set([
   "bank_summary", "ledger_statement", "ledger_balance", "trial_balance", "sales_summary", "purchase_summary",
   "balance_sheet", "ledger_search", "company_overview", "billwise_outstanding", "debtors_ageing", "creditors_ageing",
-  "financial_ratio", "reconciliation", "external_reconciliation", "snapshot_exploration", "conversation", "clarify",
+  "financial_ratio", "investment_summary", "reconciliation", "external_reconciliation", "snapshot_exploration", "conversation", "clarify",
 ]);
 
 type Row = Record<string, unknown>;
@@ -151,6 +151,11 @@ async function loadTool(req: Request, body: Row, plan: Row) {
     if (!rows.length) warnings.push("No matching ledger-master rows were found.");
     return { rows, totals: { closing: rows.reduce((s, r) => s + num(r.ClosingBalance), 0) }, ...sourceMeta(context, report, { ledgers: rows.length }, warnings) };
   }
+  if (report === "investment_summary") {
+    const rows = ledgers.filter((r) => /invest|mutual fund|equity|share|security|bond|debenture|demat|portfolio/i.test(`${r.name} ${r.parent} ${r.group_path}`)).map((r) => ({ Ledger: r.name, Parent: r.parent ?? "", ClosingBalance: r.closing ?? 0 }));
+    if (!rows.length) warnings.push("No investment-related ledger names or groups were found in the synchronized Tally ledger master; no investment total is inferred.");
+    return { rows, totals: { investmentClosing: rows.reduce((s, r) => s + num(r.ClosingBalance), 0), ledgers: rows.length }, formula: "Investment total = sum of closing balances for synchronized ledgers classified by investment-related name or group.", ...sourceMeta(context, "investment_summary", { ledgers: rows.length }, warnings) };
+  }
   if (report === "reconciliation") {
     const [vouchers, entries] = await Promise.all([
       restRows(`${context.supabaseUrl}/rest/v1/model3_vouchers?company_id=eq.${cid}&select=id,voucher_date,voucher_type,voucher_number,party,is_cancelled,is_optional&order=voucher_date.asc&limit=100000`, context.headers),
@@ -171,7 +176,7 @@ async function loadTool(req: Request, body: Row, plan: Row) {
   }
   if (report === "trial_balance" || report === "sales_summary" || report === "purchase_summary") {
     const vouchers = await restRows(`${context.supabaseUrl}/rest/v1/model3_vouchers?company_id=eq.${cid}&voucher_date=gte.${from.slice(0, 4)}-${from.slice(4, 6)}-${from.slice(6, 8)}&voucher_date=lte.${to.slice(0, 4)}-${to.slice(4, 6)}-${to.slice(6, 8)}&select=id,voucher_date,voucher_type,voucher_number&order=voucher_date.asc&limit=100000`, context.headers);
-    const ids = vouchers.map((r) => String(r.id)).filter(Boolean); const entries = ids.length ? await restRows(`${context.supabaseUrl}/rest/v1/model3_entries?company_id=eq.${cid}&voucher_id=in.(${ids.map(encodeURIComponent).join(",")})&select=voucher_id,ledger_name,normalized_ledger_name,amount,line_no&order=ledger_name.asc&limit=100000`, context.headers) : [];
+    const ids = vouchers.map((r) => String(r.id)).filter(Boolean); const idSet = new Set(ids); const allEntries = await restRows(`${context.supabaseUrl}/rest/v1/model3_entries?company_id=eq.${cid}&select=voucher_id,ledger_name,normalized_ledger_name,amount,line_no&order=ledger_name.asc&limit=200000`, context.headers); const entries = allEntries.filter((r) => idSet.has(String(r.voucher_id ?? "")));
     const aggregate = new Map<string, { debit: number; credit: number; lines: number }>();
     for (const entry of entries) { const name = String(entry.ledger_name ?? ""); if ((report === "sales_summary" && !/sales/i.test(name)) || (report === "purchase_summary" && !/purchase/i.test(name))) continue; const current = aggregate.get(name) ?? { debit: 0, credit: 0, lines: 0 }; const value = num(entry.amount); if (value < 0) current.debit += Math.abs(value); else current.credit += value; current.lines++; aggregate.set(name, current); }
     const rows = [...aggregate.entries()].map(([Ledger, v]) => ({ Ledger, Debit: v.debit, Credit: v.credit, Lines: v.lines }));
@@ -204,7 +209,7 @@ async function loadTool(req: Request, body: Row, plan: Row) {
   if (!ledger) return { rows: [], ...sourceMeta(context, report, { ledgers: ledgers.length }, [`The synchronized snapshot does not contain ledger “${ledgerName}”.`]) };
   if (report === "ledger_balance") return { ledger: ledger.name, rows: [{ Ledger: ledger.name, Parent: ledger.parent ?? "", Opening: ledger.opening ?? null, Closing: ledger.closing ?? null }], ...sourceMeta(context, "ledger_balance", { ledgers: 1 }) };
   const entries = await restRows(`${context.supabaseUrl}/rest/v1/model3_entries?company_id=eq.${cid}&normalized_ledger_name=eq.${encodeURIComponent(normalized)}&select=voucher_id,line_no,ledger_name,amount&order=line_no.asc&limit=100000`, context.headers);
-  const ids = [...new Set(entries.map((r) => String(r.voucher_id ?? "")).filter(Boolean))]; const vouchers = ids.length ? await restRows(`${context.supabaseUrl}/rest/v1/model3_vouchers?company_id=eq.${cid}&id=in.(${ids.map(encodeURIComponent).join(",")})&select=id,voucher_date,voucher_type,voucher_number,party,narration&order=voucher_date.asc&limit=100000`, context.headers) : [];
+  const ids = [...new Set(entries.map((r) => String(r.voucher_id ?? "")).filter(Boolean))]; const allVouchers = await restRows(`${context.supabaseUrl}/rest/v1/model3_vouchers?company_id=eq.${cid}&select=id,voucher_date,voucher_type,voucher_number,party,narration&order=voucher_date.asc&limit=100000`, context.headers); const voucherSet = new Set(ids); const vouchers = allVouchers.filter((r) => voucherSet.has(String(r.id ?? "")));
   const voucherMap = new Map(vouchers.map((r) => [String(r.id), r])); let running = 0; const rows = entries.map((e) => { const v = voucherMap.get(String(e.voucher_id)) ?? {}; const value = num(e.amount); const debit = value < 0 ? Math.abs(value) : 0; const credit = value > 0 ? value : 0; running += debit - credit; return { Date: v.voucher_date ?? "", VoucherNumber: v.voucher_number ?? "", VoucherType: v.voucher_type ?? "", Particulars: v.party ?? "", Narration: v.narration ?? "", Debit: debit || "", Credit: credit || "", RunningBalance: Math.abs(running), BalanceType: running >= 0 ? "Dr" : "Cr" }; });
   warnings.push("Running balance is calculated from synchronized entry lines. It is reconciled to Tally only when opening and closing balances are present and match.");
   return { ledger: ledger.name, rows, openingBalance: ledger.opening ?? null, closingBalance: ledger.closing ?? null, totals: { debit: rows.reduce((s, r) => s + num(r.Debit), 0), credit: rows.reduce((s, r) => s + num(r.Credit), 0), count: rows.length }, ...sourceMeta(context, "ledger_statement", { ledgers: 1, entries: entries.length, vouchers: vouchers.length }, warnings), period: { from, to } };
