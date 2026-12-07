@@ -195,15 +195,49 @@ async function loadTool(req: Request, body: Row, plan: Row) {
     return { rows: filtered, asOf, totals: { outstanding: filtered.reduce((s, r) => s + num(r.Outstanding), 0), overdue: filtered.reduce((s, r) => s + num(r.Overdue), 0), bills: filtered.length }, ...sourceMeta(context, report, { bills: bills.length, groupedBills: filtered.length }, warnings) };
   }
   if (report === "financial_ratio") {
-    const classified = ledgers.map((r) => { const label = `${r.name} ${r.parent} ${r.group_path}`.toLowerCase(); const closing = Math.abs(num(r.closing)); return { name: r.name, closing, label }; });
-    const currentAssets = classified.filter((r) => /current asset|bank|cash|debtor|receivable|inventory|stock/i.test(r.label)).reduce((s, r) => s + r.closing, 0);
-    const currentLiabilities = classified.filter((r) => /current liabilit|creditor|payable|duties|provision/i.test(r.label)).reduce((s, r) => s + r.closing, 0);
-    const debt = classified.filter((r) => /loan|borrowing|bank overdraft/i.test(r.label)).reduce((s, r) => s + r.closing, 0);
-    const equity = classified.filter((r) => /capital|reserve|retained/i.test(r.label)).reduce((s, r) => s + r.closing, 0);
-    const rows = [{ Metric: "Current assets", Value: currentAssets }, { Metric: "Current liabilities", Value: currentLiabilities }, { Metric: "Current ratio", Value: currentLiabilities ? currentAssets / currentLiabilities : null }, { Metric: "Debt", Value: debt }, { Metric: "Equity", Value: equity }, { Metric: "Debt-to-equity", Value: equity ? debt / equity : null }];
-    const supportingRows = classified.map((r) => ({ Ledger: r.name, Classification: r.label, ClosingBalance: r.closing }));
-    warnings.push("Ratios use deterministic classification from synchronized Tally ledger names/groups. Review the source rows before relying on them for filing.");
-    return { rows, supportingRows, formula: "Current ratio = current assets ÷ current liabilities; debt-to-equity = debt ÷ equity.", ...sourceMeta(context, "financial_ratio", { ledgers: ledgers.length }, warnings) };
+    const classified = ledgers.map((r) => {
+      const name = String(r.name ?? "").trim();
+      const parent = String(r.parent ?? "").trim();
+      const groupPath = String(r.group_path ?? "").trim();
+      const label = `${name} ${parent} ${groupPath}`.toLowerCase();
+      const closing = Math.abs(num(r.closing));
+      const depreciation = /depreciation|accumulated depreciation/.test(label);
+      const explicitCurrentAsset = /current asset|other current asset|short[- ]term investment|marketable securit|cash[- ]in[- ]hand|bank account|bank balance|sundry debtor|trade receivable|account receivable|receivable|inventory|stock[- ]in[- ]hand|accrued income|prepaid|input tax|gst receivable|tds receivable|advance tax/.test(label);
+      const explicitCurrentLiability = !depreciation && /current liabilit|other current liabilit|sundry creditor|trade payable|account payable|payable|duties? &? taxes?|gst payable|tax payable|provision|accrued expense|outstanding expense|bank overdraft|short[- ]term borrowing|current maturit/.test(label);
+      const isCurrentAsset = !depreciation && explicitCurrentAsset && !explicitCurrentLiability;
+      const isCurrentLiability = explicitCurrentLiability && !isCurrentAsset;
+      const isDebt = /loan|borrowing|bank overdraft|debenture|lease liabilit/.test(label);
+      const isEquity = /capital|reserve|retained earning|surplus/.test(label);
+      const classification = isCurrentAsset ? "Current asset" : isCurrentLiability ? "Current liability" : isDebt ? "Debt / borrowing" : isEquity ? "Equity" : "Other / not included";
+      return { name, parent, groupPath, closing, label, classification, isCurrentAsset, isCurrentLiability, isDebt, isEquity };
+    });
+    const currentAssetRows = classified.filter((r) => r.isCurrentAsset);
+    const currentLiabilityRows = classified.filter((r) => r.isCurrentLiability);
+    const currentAssets = currentAssetRows.reduce((s, r) => s + r.closing, 0);
+    const currentLiabilities = currentLiabilityRows.reduce((s, r) => s + r.closing, 0);
+    const debt = classified.filter((r) => r.isDebt).reduce((s, r) => s + r.closing, 0);
+    const equity = classified.filter((r) => r.isEquity).reduce((s, r) => s + r.closing, 0);
+    const currentRatio = currentLiabilities ? currentAssets / currentLiabilities : null;
+    const debtToEquity = equity ? debt / equity : null;
+    const rows = [
+      { Metric: "Current assets", Value: currentAssets },
+      { Metric: "Current liabilities", Value: currentLiabilities },
+      { Metric: "Current ratio", Value: currentRatio },
+      { Metric: "Debt", Value: debt },
+      { Metric: "Equity", Value: equity },
+      { Metric: "Debt-to-equity", Value: debtToEquity },
+    ];
+    const supportingRows = classified.map((r) => ({ Ledger: r.name, Parent: r.parent, GroupPath: r.groupPath, Classification: r.classification, IncludedInCurrentAssets: r.isCurrentAsset, IncludedInCurrentLiabilities: r.isCurrentLiability, ClosingBalance: r.closing }));
+    const unclassifiedWithBalance = classified.filter((r) => !r.isCurrentAsset && !r.isCurrentLiability && !r.isDebt && !r.isEquity && r.closing > 0.000001).length;
+    if (unclassifiedWithBalance) warnings.push(`${unclassifiedWithBalance} non-zero ledger(s) were not included in the ratio because their Tally group/name did not identify them as current assets, current liabilities, debt, or equity.`);
+    warnings.push("Current-ratio classification uses synchronized Tally ledger name, parent, and group path; every ledger is included in supporting rows for audit review.");
+    return {
+      rows,
+      supportingRows,
+      totals: { currentAssets, currentLiabilities, currentRatio, debt, equity, debtToEquity, currentAssetLedgers: currentAssetRows.length, currentLiabilityLedgers: currentLiabilityRows.length, ledgers: ledgers.length },
+      formula: "Current ratio = current assets ÷ current liabilities; debt-to-equity = debt ÷ equity. Current assets and liabilities are classified from each synchronized Tally ledger name, parent, and group path.",
+      ...sourceMeta(context, "financial_ratio", { ledgers: ledgers.length, currentAssetLedgers: currentAssetRows.length, currentLiabilityLedgers: currentLiabilityRows.length }, warnings),
+    };
   }
   const ledgerName = String(plan.ledgerName ?? "").trim(); if (!ledgerName) return null;
   const normalized = normalize(ledgerName); const ledger = ledgers.find((r) => normalize(r.name) === normalized);
@@ -220,10 +254,11 @@ function formatVerified(question: string, plan: Row, data: Row) {
   const rows = Array.isArray(data.rows) ? data.rows as Row[] : []; const requested = Array.isArray(plan.requestedColumns) ? plan.requestedColumns.filter((value): value is string => typeof value === "string" && value.trim()) : []; const lines = [`Verified Accountra tool: ${text(data.tool ?? plan.report)}`, `Source: ${text(data.source)}`, `Company: ${text(data.company ?? "synchronized Tally company")}`, requested.length ? `Requested columns: ${requested.join(", ")}` : ""];
   if (data.syncPeriod || data.period) lines.push(`Period: ${JSON.stringify(data.syncPeriod ?? data.period)}`); lines.push("");
   if (data.formula) lines.push(`Formula: ${data.formula}`, "");
+  if (data.totals) lines.push(`Deterministic totals: ${JSON.stringify(data.totals)}`, "");
   if (rows.length) { const allKeys = [...new Set(rows.slice(0, 5000).flatMap((r) => Object.keys(r)))]; const keys = requested.length ? [...requested.filter((key) => allKeys.includes(key)), ...allKeys.filter((key) => !requested.includes(key) && key.toLowerCase() === "status")] : allKeys; lines.push(keys.join(" | "), keys.map(() => "---").join(" | ")); for (const row of rows.slice(0, 5000)) lines.push(keys.map((k) => typeof row[k] === "number" ? money(row[k]) : text(row[k], "")).join(" | ")); }
   const supportingRows = Array.isArray(data.supportingRows) ? data.supportingRows as Row[] : [];
   if (supportingRows.length) { const supportKeys = [...new Set(supportingRows.slice(0, 5000).flatMap((r) => Object.keys(r)))]; lines.push("", "Supporting Supabase rows:", supportKeys.join(" | "), supportKeys.map(() => "---").join(" | ")); for (const row of supportingRows.slice(0, 5000)) lines.push(supportKeys.map((k) => typeof row[k] === "number" ? money(row[k]) : text(row[k], "")).join(" | ")); }
-  if (data.totals) lines.push("", `Totals: ${JSON.stringify(data.totals)}`); if (data.warnings?.length) lines.push("", `Warnings: ${(data.warnings as string[]).join(" ")}`); lines.push("", `Question: ${question}`); return lines.join("\n");
+  if (data.warnings?.length) lines.push("", `Warnings: ${(data.warnings as string[]).join(" ")}`); lines.push("", `Question: ${question}`); return lines.join("\n");
 }
 
 async function ingestSnapshot(req: Request, body: Row) {
