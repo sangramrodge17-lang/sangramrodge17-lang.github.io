@@ -201,8 +201,9 @@ async function loadTool(req: Request, body: Row, plan: Row) {
     const debt = classified.filter((r) => /loan|borrowing|bank overdraft/i.test(r.label)).reduce((s, r) => s + r.closing, 0);
     const equity = classified.filter((r) => /capital|reserve|retained/i.test(r.label)).reduce((s, r) => s + r.closing, 0);
     const rows = [{ Metric: "Current assets", Value: currentAssets }, { Metric: "Current liabilities", Value: currentLiabilities }, { Metric: "Current ratio", Value: currentLiabilities ? currentAssets / currentLiabilities : null }, { Metric: "Debt", Value: debt }, { Metric: "Equity", Value: equity }, { Metric: "Debt-to-equity", Value: equity ? debt / equity : null }];
+    const supportingRows = classified.map((r) => ({ Ledger: r.name, Classification: r.label, ClosingBalance: r.closing }));
     warnings.push("Ratios use deterministic classification from synchronized Tally ledger names/groups. Review the source rows before relying on them for filing.");
-    return { rows, formula: "Current ratio = current assets ÷ current liabilities; debt-to-equity = debt ÷ equity.", ...sourceMeta(context, "financial_ratio", { ledgers: ledgers.length }, warnings) };
+    return { rows, supportingRows, formula: "Current ratio = current assets ÷ current liabilities; debt-to-equity = debt ÷ equity.", ...sourceMeta(context, "financial_ratio", { ledgers: ledgers.length }, warnings) };
   }
   const ledgerName = String(plan.ledgerName ?? "").trim(); if (!ledgerName) return null;
   const normalized = normalize(ledgerName); const ledger = ledgers.find((r) => normalize(r.name) === normalized);
@@ -220,6 +221,8 @@ function formatVerified(question: string, plan: Row, data: Row) {
   if (data.syncPeriod || data.period) lines.push(`Period: ${JSON.stringify(data.syncPeriod ?? data.period)}`); lines.push("");
   if (data.formula) lines.push(`Formula: ${data.formula}`, "");
   if (rows.length) { const allKeys = [...new Set(rows.slice(0, 5000).flatMap((r) => Object.keys(r)))]; const keys = requested.length ? [...requested.filter((key) => allKeys.includes(key)), ...allKeys.filter((key) => !requested.includes(key) && key.toLowerCase() === "status")] : allKeys; lines.push(keys.join(" | "), keys.map(() => "---").join(" | ")); for (const row of rows.slice(0, 5000)) lines.push(keys.map((k) => typeof row[k] === "number" ? money(row[k]) : text(row[k], "")).join(" | ")); }
+  const supportingRows = Array.isArray(data.supportingRows) ? data.supportingRows as Row[] : [];
+  if (supportingRows.length) { const supportKeys = [...new Set(supportingRows.slice(0, 5000).flatMap((r) => Object.keys(r)))]; lines.push("", "Supporting Supabase rows:", supportKeys.join(" | "), supportKeys.map(() => "---").join(" | ")); for (const row of supportingRows.slice(0, 5000)) lines.push(supportKeys.map((k) => typeof row[k] === "number" ? money(row[k]) : text(row[k], "")).join(" | ")); }
   if (data.totals) lines.push("", `Totals: ${JSON.stringify(data.totals)}`); if (data.warnings?.length) lines.push("", `Warnings: ${(data.warnings as string[]).join(" ")}`); lines.push("", `Question: ${question}`); return lines.join("\n");
 }
 
