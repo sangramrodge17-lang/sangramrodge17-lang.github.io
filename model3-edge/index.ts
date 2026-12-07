@@ -146,10 +146,35 @@ async function loadTool(req: Request, body: Row, plan: Row) {
     const search = normalize(plan.search || plan.ledgerName); const matches = ledgers.filter((r) => normalize(r.name).includes(search) || normalize(r.parent).includes(search)).slice(0, 50);
     return { rows: matches.map((r) => ({ Ledger: r.name, Parent: r.parent ?? "", Opening: r.opening ?? "", Closing: r.closing ?? "", GSTIN: r.gstin ?? "" })), ...sourceMeta(context, "ledger_search", { ledgers: matches.length }) };
   }
-  if (["bank_summary", "balance_sheet"].includes(report)) {
-    const rows = ledgers.filter((r) => report === "bank_summary" ? /bank|cash/i.test(`${r.name} ${r.parent}`) : Math.abs(num(r.closing)) > 0.000001).map((r) => ({ Ledger: r.name, Parent: r.parent ?? "", Opening: r.opening ?? 0, ClosingBalance: r.closing ?? 0 }));
-    if (!rows.length) warnings.push("No matching ledger-master rows were found.");
-    return { rows, totals: { closing: rows.reduce((s, r) => s + num(r.ClosingBalance), 0) }, ...sourceMeta(context, report, { ledgers: rows.length }, warnings) };
+  if (report === "bank_summary") {
+    const rows = ledgers.filter((r) => /bank|cash/i.test(`${r.name} ${r.parent} ${r.group_path}`)).map((r) => ({ Ledger: r.name, Parent: r.parent ?? "", Opening: r.opening ?? 0, ClosingBalance: r.closing ?? 0 }));
+    if (!rows.length) warnings.push("No bank or cash ledger-master rows were found.");
+    return { rows, totals: { closing: rows.reduce((s, r) => s + num(r.ClosingBalance), 0), ledgers: rows.length }, ...sourceMeta(context, "bank_summary", { ledgers: rows.length }, warnings) };
+  }
+  if (report === "balance_sheet") {
+    const classified = ledgers.map((r) => {
+      const name = String(r.name ?? "").trim(); const parent = String(r.parent ?? "").trim(); const groupPath = String(r.group_path ?? "").trim(); const label = `${name} ${parent} ${groupPath}`.toLowerCase(); const closing = Math.abs(num(r.closing));
+      const depreciation = /depreciation|accumulated depreciation/.test(label);
+      const equity = /capital|reserve|retained earning|surplus|share premium/.test(label);
+      const liability = !depreciation && !equity && /liabilit|creditor|payable|duties? &? taxes?|gst payable|tax payable|provision|loan|borrowing|bank overdraft|debenture|lease liabilit/.test(label);
+      const asset = !depreciation && !equity && !liability && /asset|bank|cash|debtor|receivable|inventory|stock|investment|security|deposit|advance|prepaid|input tax|gst receivable|tds receivable|fixed asset|land|building|plant|machinery|vehicle|furniture/.test(label);
+      const income = !equity && !liability && !asset && /income|sales|revenue|receipt|profit|gain/.test(label);
+      const expense = !equity && !liability && !asset && !income && /expense|purchase|cost|loss|wage|salary|rent|depreciation/.test(label);
+      const classification = asset ? "Asset" : liability ? "Liability" : equity ? "Equity" : income ? "Income" : expense ? "Expense" : "Other / not classified";
+      return { Ledger: name, Parent: parent, GroupPath: groupPath, Opening: r.opening ?? 0, ClosingBalance: closing, Classification: classification, asset, liability, equity, income, expense };
+    }).filter((r) => r.ClosingBalance > 0.000001);
+    const totals = {
+      assets: classified.filter((r) => r.asset).reduce((s, r) => s + r.ClosingBalance, 0),
+      liabilities: classified.filter((r) => r.liability).reduce((s, r) => s + r.ClosingBalance, 0),
+      equity: classified.filter((r) => r.equity).reduce((s, r) => s + r.ClosingBalance, 0),
+      income: classified.filter((r) => r.income).reduce((s, r) => s + r.ClosingBalance, 0),
+      expenses: classified.filter((r) => r.expense).reduce((s, r) => s + r.ClosingBalance, 0),
+      ledgers: classified.length,
+    };
+    const unclassified = classified.filter((r) => r.Classification === "Other / not classified").length;
+    if (unclassified) warnings.push(`${unclassified} non-zero ledger(s) were not classified in the balance-sheet summary; they remain in the supporting rows.`);
+    warnings.push("Balance-sheet totals use deterministic classification from each synchronized Tally ledger name, parent, and group path; review supporting rows for audit completeness.");
+    return { rows: classified, totals, formula: "Balance-sheet totals are sums of closing balances classified as assets, liabilities, equity, income, or expenses from synchronized Tally ledger metadata.", ...sourceMeta(context, "balance_sheet", { ledgers: classified.length, assets: classified.filter((r) => r.asset).length, liabilities: classified.filter((r) => r.liability).length, equity: classified.filter((r) => r.equity).length }, warnings) };
   }
   if (report === "investment_summary") {
     const rows = ledgers.filter((r) => /invest|mutual fund|equity|share|security|bond|debenture|demat|portfolio/i.test(`${r.name} ${r.parent} ${r.group_path}`)).map((r) => ({ Ledger: r.name, Parent: r.parent ?? "", ClosingBalance: r.closing ?? 0 }));
