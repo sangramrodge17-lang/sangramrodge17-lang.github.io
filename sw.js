@@ -1,4 +1,4 @@
-const CACHE_NAME = "tally-accounting-tool-shell-v61-root-path-fix";
+const CACHE_NAME = "tally-accounting-tool-shell-v62-gemini-model3";
 const BASE_PATH = self.registration.scope.endsWith("/tally-accounting-tool/") ? "/tally-accounting-tool/" : "/";
 const SHELL = [BASE_PATH];
 
