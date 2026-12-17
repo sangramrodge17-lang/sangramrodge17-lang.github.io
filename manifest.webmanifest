@@ -1,6 +1,6 @@
 {
-  "name": "Tally Accounting Tool",
-  "short_name": "Tally Tool",
+  "name": "Accountra",
+  "short_name": "Accountra",
   "description": "Private, local-only TallyPrime voucher preparation utility.",
   "start_url": "/",
   "display": "standalone",
