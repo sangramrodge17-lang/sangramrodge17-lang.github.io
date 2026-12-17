@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Debtors and creditors ageing in Tally: get it right · Accountra</title><meta name="description" content="Bill date or due date, the on-account trap, and what a clean ageing report needs.">
+<link rel="icon" href="/icons/icon-192.png">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../blog.css"></head><body>
+<header class="bar"><div class="bar-in"><a class="brand" href="/"><span class="mark">A</span>Accountra</a>
+<nav><a href="/">Tools</a><a href="/blog/" aria-current="page">Blog</a></nav></div></header>
+<main><a class="back" href="/blog/">← All articles</a><article><p class="kicker">Tally · Receivables</p><h1>Debtors and creditors ageing in Tally: get it right</h1><p class="meta">17 Dec 2026 · 5 min read</p>
+<p class="lead">An ageing report is only as good as the bill-wise data behind it. Most wrong ageing reports come from three things: receipts not allocated to bills, a different basis from the one you expected, and balances with the wrong sign.</p>
+
+<h2>Where to find it</h2>
+<p>In TallyPrime, go to Gateway of Tally, Display More Reports, Statements of Accounts, Outstandings, then Receivables for debtors or Payables for creditors. The report works on bill-wise details, so ledgers that have bill-by-bill tracking switched on are included in full.</p>
+
+<h2>Three things that distort the report</h2>
+<ol>
+<li><strong>Bill date or due date.</strong> Ageing by bill date counts days since the invoice. Ageing by due date counts days past the credit period. The same debtor can look healthy on one basis and overdue on the other. Decide which basis your collection or payment policy uses, and state it on every report.</li>
+<li><strong>On-account receipts and payments.</strong> A receipt booked "on account" does not clear any bill. The old bills stay open and the advance sits separately, so the party looks both overdue and in credit. Allocate receipts to bills.</li>
+<li><strong>Wrong-sign balances.</strong> A debtor with a credit balance, or a creditor with a debit balance, usually means an advance, a wrong ledger or a missing allocation. List these before you report ageing.</li>
+</ol>
+
+<h2>Sign convention</h2>
+<p>Tally shows debit balances as Dr and credit balances as Cr. When you export to Excel, keep one convention for the whole sheet. A common choice is debit positive, credit negative, and the report should say so.</p>
+
+<h2>A usable bucket set</h2>
+<table>
+<tr><th>Bucket</th><th>Use</th></tr>
+<tr><td>0 to 30 days</td><td>Current</td></tr>
+<tr><td>31 to 60 days</td><td>Follow up</td></tr>
+<tr><td>61 to 90 days</td><td>Escalate</td></tr>
+<tr><td>91 to 180 days</td><td>Review for provision</td></tr>
+<tr><td>Over 180 days</td><td>Provision or write-off review</td></tr>
+</table>
+
+<div class="callout"><strong>In Accountra:</strong> ask "debtors ageing for FY 25-26". The chat uses bill-wise data from your synced company, gives the buckets above on bill date or due date, and shows Dr and Cr. If bills are not synced yet, it tells you to run a Full sync instead of estimating.</div>
+<p class="note">General information, checked against the sources listed on 17 Dec 2026. It is not legal, tax or professional advice. Confirm against the Act, rules and notifications before you act.</p></article></main><footer>Accountra · Made by Sangram</footer></body></html>
