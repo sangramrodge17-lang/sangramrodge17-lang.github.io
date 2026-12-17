@@ -73,6 +73,32 @@ public static class ObjectCapture
         return new EnrichmentResult(warnings.Count == 0 ? "complete" : "warning", detail, exportedTotal, warnings.Count == 0 ? null : string.Join(" ", warnings.Take(5)));
     }
 
+    /// <summary>One read-only request: every Group with its Parent. Stored as kind "group" so the backend can build the hierarchy.</summary>
+    public static async Task<EnrichmentResult> RunGroupsOnlyAsync(Func<string, Task<string>> post)
+    {
+        var body = await post(GroupXml());
+        var doc = XDocument.Parse(TallyXml.Sanitize(body));
+        var collection = doc.Descendants().FirstOrDefault(x => x.Name.LocalName.Equals("COLLECTION", StringComparison.OrdinalIgnoreCase));
+        if (collection is null) return new EnrichmentResult("warning", "Tally returned no group collection.", 0, null);
+        var names = new List<string>();
+        foreach (var node in collection.Elements())
+        {
+            var name = OwnName(node);
+            if (name.Length == 0) continue;
+            var parent = Clean(Val(node, "PARENT"));
+            var guid = Clean(Val(node, "GUID"));
+            long? alter = long.TryParse(Val(node, "ALTERID"), out var a) ? a : null;
+            var json = new JsonObject { ["NAME"] = name, ["PARENT"] = parent }.ToJsonString();
+            SyncStore.UpsertObject("group", name, guid.Length == 0 ? null : guid, alter, json);
+            names.Add(name);
+        }
+        if (names.Count > 0) SyncStore.PruneObjects("group", names);
+        return new EnrichmentResult("complete", $"{names.Count} group(s) captured in one request", names.Count, null);
+    }
+
+    private static string GroupXml() =>
+        "<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>Universal Group List</ID></HEADER><BODY><DESC><STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><TDL><TDLMESSAGE><COLLECTION NAME=\"Universal Group List\"><TYPE>Group</TYPE><FETCH>Name</FETCH><FETCH>Parent</FETCH><FETCH>GUID</FETCH><FETCH>AlterID</FETCH></COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>";
+
     private static async Task<List<Listed>> ListAsync(Func<string, Task<string>> post, string type)
     {
         var body = await post(CollectionXml(type));

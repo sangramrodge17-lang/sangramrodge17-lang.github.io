@@ -6,7 +6,7 @@ using System.Xml.Linq;
 
 const int connectorPort = 17891;
 const int defaultTallyPort = 9000;
-const string connectorVersion = "2.17.0-read-only-all-data";
+const string connectorVersion = "2.17.1-safe-all-data";
 var tallyPort = int.TryParse(Environment.GetEnvironmentVariable("TALLY_PORT"), out var configuredPort)
     ? configuredPort
     : defaultTallyPort;
@@ -41,6 +41,9 @@ using var geminiClient = new HttpClient(geminiHandler)
 var geminiModel = Environment.GetEnvironmentVariable("GEMINI_MODEL") is { Length: > 0 } configuredModel
     ? configuredModel
     : "gemini-3.5-flash-lite";
+var optionalCaptureEnabled = string.Equals(Environment.GetEnvironmentVariable("TALLY_ENABLE_OPTIONAL_CAPTURE"), "1", StringComparison.OrdinalIgnoreCase)
+    || string.Equals(Environment.GetEnvironmentVariable("TALLY_ENABLE_OPTIONAL_CAPTURE"), "true", StringComparison.OrdinalIgnoreCase);
+var syncProgress = new SyncProgressState();
 
 // Command-line modes run without starting the HTTP listener:
 //   --selftest | --capture "<ledger>" [from] [to] | --parse <file.xml> "<ledger>" [openingDrPositive]
@@ -166,7 +169,7 @@ async Task HandleAsync(HttpListenerContext context)
 
     if (path == "/api/sync/model3/status")
     {
-        await JsonAsync(context, 200, new { connected = true, connectorVersion, store = SyncStore.GetStatus(), categories = SyncStore.GetCategoryStatus() });
+        await JsonAsync(context, 200, new { connected = true, connectorVersion, progress = syncProgress.Snapshot(), store = SyncStore.GetStatus(), categories = SyncStore.GetCategoryStatus() });
         return;
     }
 
@@ -363,12 +366,12 @@ async Task<object> GetLedgerBalanceAsync(string? ledger)
 async Task<object> SyncVouchersAsync(SyncRequest request)
 {
     var full = request.Mode.Equals("full", StringComparison.OrdinalIgnoreCase);
-    var from = full ? "" : request.From.Trim();
-    var to = full ? "" : request.To.Trim();
+    var from = request.From.Trim();
+    var to = request.To.Trim();
     // Start with the collection request already proven against this Tally setup.
     // The company is recorded in SQLite; SVCURRENTCOMPANY remains intentionally
     // out of the first sync request until the real company XML is verified.
-    var body = await PostTallyAsync(VoucherCollectionXml(full ? null : from, full ? null : to), Encoding.UTF8, "application/xml");
+    var body = await PostTallyAsync(VoucherCollectionXml(string.IsNullOrWhiteSpace(from) ? null : from, string.IsNullOrWhiteSpace(to) ? null : to), Encoding.UTF8, "application/xml");
     var summary = SyncStore.UpsertVoucherXml(body, request.Company.Trim(), from, to);
     var tallyDiagnostics = SyncStore.DescribeResponse(body);
     return new
@@ -387,12 +390,14 @@ async Task<object> SyncModel3Async(SyncRequest request)
 {
     var company = request.Company.Trim();
     var full = request.Mode.Equals("full", StringComparison.OrdinalIgnoreCase);
-    var from = full ? "" : request.From.Trim();
-    var to = full ? "" : request.To.Trim();
+    var from = request.From.Trim();
+    var to = request.To.Trim();
     var stages = new List<object>();
     var warnings = new List<string>();
     var voucherTotal = 0;
     var entryTotal = 0;
+    syncProgress.Start(company, full ? "full-company" : "period");
+    syncProgress.Update("company-discovery", "Checking the company currently open in TallyPrime");
 
     var discovery = await DiscoverModel3CompanyAsync(company);
     stages.Add(new { stage = "Company discovery", status = discovery.Matched ? "complete" : "warning", detail = discovery.Detail });
@@ -404,6 +409,7 @@ async Task<object> SyncModel3Async(SyncRequest request)
         var ledgerJson = JsonSerializer.SerializeToElement(ledgerResponse);
         var discoveredCount = ledgerJson.TryGetProperty("rows", out var discoveredRows) && discoveredRows.ValueKind == JsonValueKind.Array ? discoveredRows.GetArrayLength() : 0;
         var ledgerCount = SyncStore.UpsertLedgerMasters(discoveredRows, null);
+        syncProgress.Update("masters", $"Staged {ledgerCount} ledger master(s)");
         stages.Add(new { stage = "Master synchronization", status = ledgerCount > 0 ? "complete" : "warning", detail = $"{ledgerCount} of {discoveredCount} ledger master(s) staged locally", rows = ledgerCount });
         if (ledgerCount == 0) warnings.Add("Tally returned no ledger masters during Model 3 discovery.");
     }
@@ -413,73 +419,131 @@ async Task<object> SyncModel3Async(SyncRequest request)
         warnings.Add($"Master synchronization warning: {ex.Message}");
     }
 
-    // Best-effort enrichment (group paths, GST/PAN, MSME/Udyam, opening bills). It must never stop the proven sync below.
-    try
-    {
-        var enrichment = await LedgerEnricher.RunAsync(xml => PostTallyAsync(xml, Encoding.UTF8, "application/xml"));
-        stages.Add(new { stage = "Ledger enrichment (groups, GST/PAN, MSME, opening bills)", status = enrichment.Status, detail = enrichment.Detail, rows = enrichment.Updated });
-        if (enrichment.Warning is not null) warnings.Add(enrichment.Warning);
-    }
-    catch (Exception ex)
-    {
-        stages.Add(new { stage = "Ledger enrichment (groups, GST/PAN, MSME, opening bills)", status = "warning", detail = ex.Message, rows = 0 });
-        warnings.Add($"Ledger enrichment warning: {ex.Message}");
-    }
-
-    foreach (var category in new[] { "Sales", "Purchase", "Receipt", "Payment", "Journal", "Contra" })
+    // Optional enrichment makes many individual requests to Tally. The older
+    // connector's stable path did not do this, and the attached diagnostics
+    // show Tally stopped accepting port 9000 after only three such requests.
+    // Keep it opt-in so the primary voucher sync remains Tally-compatible.
+    if (optionalCaptureEnabled)
     {
         try
         {
-            var body = await PostTallyAsync(VoucherCollectionXml(full ? null : from, full ? null : to, category), Encoding.UTF8, "application/xml");
+            var enrichment = await LedgerEnricher.RunAsync(xml => PostTallyAsync(xml, Encoding.UTF8, "application/xml"));
+            stages.Add(new { stage = "Ledger enrichment (groups, GST/PAN, MSME, opening bills)", status = enrichment.Status, detail = enrichment.Detail, rows = enrichment.Updated });
+            if (enrichment.Warning is not null) warnings.Add(enrichment.Warning);
+        }
+        catch (Exception ex)
+        {
+            stages.Add(new { stage = "Ledger enrichment (groups, GST/PAN, MSME, opening bills)", status = "warning", detail = ex.Message, rows = 0 });
+            warnings.Add($"Ledger enrichment warning: {ex.Message}");
+        }
+    }
+    else
+    {
+        stages.Add(new { stage = "Ledger enrichment (groups, GST/PAN, MSME, opening bills)", status = "skipped", detail = "Skipped in safe sync mode; enable TALLY_ENABLE_OPTIONAL_CAPTURE only after the primary voucher sync is stable.", rows = 0 });
+    }
+
+    // Tally already includes the voucher type on every node. Requesting Sales,
+    // Purchase, Receipt, Payment, Journal and Contra separately duplicates the
+    // full-company export. For a dated full sync, never send one oversized
+    // request first: retrieve bounded windows directly so TallyPrime remains
+    // responsive and every successful window is committed before continuing.
+    var windows = DateWindows(from, to);
+    var useBoundedWindows = full && windows.Count > 1;
+    if (useBoundedWindows)
+    {
+        syncProgress.Update("vouchers-chunked", $"Starting safe bounded synchronization in {windows.Count} date windows");
+        for (var windowNumber = 0; windowNumber < windows.Count; windowNumber++)
+        {
+            var window = windows[windowNumber];
+            try
+            {
+                syncProgress.Update("vouchers-chunked", $"Retrieving date window {windowNumber + 1}/{windows.Count}: {window.From} to {window.To}", voucherTotal, entryTotal);
+                var windowBody = await PostTallyAsync(VoucherCollectionXml(window.From, window.To), Encoding.UTF8, "application/xml");
+                var windowDiagnostics = SyncStore.DescribeResponse(windowBody);
+                if (windowDiagnostics.VoucherNodes + windowDiagnostics.DisplayVoucherNodes == 0)
+                {
+                    stages.Add(new { stage = $"Voucher window {window.From}–{window.To}", status = "warning", detail = "No voucher nodes returned", rows = 0 });
+                    warnings.Add($"Voucher window {window.From}–{window.To} returned no recognised VOUCHER or DSPVOUCHER nodes.");
+                    continue;
+                }
+                var windowSummary = SyncStore.UpsertVoucherXml(windowBody, company, window.From, window.To);
+                voucherTotal += windowSummary.VouchersUpserted;
+                entryTotal += windowSummary.EntriesUpserted;
+                syncProgress.Update("vouchers-chunked", $"Stored window {windowNumber + 1}/{windows.Count}: {window.From} to {window.To}", voucherTotal, entryTotal);
+                stages.Add(new { stage = $"Voucher window {window.From}–{window.To}", status = "complete", detail = $"{windowSummary.VouchersUpserted} voucher(s), {windowSummary.EntriesUpserted} entry line(s)", rows = windowSummary.VouchersUpserted });
+            }
+            catch (Exception windowError)
+            {
+                stages.Add(new { stage = $"Voucher window {window.From}–{window.To}", status = "failed", detail = windowError.Message, rows = 0 });
+                warnings.Add($"Voucher window {window.From}–{window.To} failed: {windowError.Message}");
+            }
+        }
+    }
+    else
+    {
+        try
+        {
+            syncProgress.Update("vouchers", full ? "Requesting the complete voucher collection from TallyPrime (no date window supplied)" : $"Requesting vouchers from {from} to {to}");
+            var body = await PostTallyAsync(VoucherCollectionXml(string.IsNullOrWhiteSpace(from) ? null : from, string.IsNullOrWhiteSpace(to) ? null : to), Encoding.UTF8, "application/xml");
             var diagnostics = SyncStore.DescribeResponse(body);
             if (diagnostics.VoucherNodes + diagnostics.DisplayVoucherNodes > 0)
             {
                 var summary = SyncStore.UpsertVoucherXml(body, company, from, to);
                 voucherTotal += summary.VouchersUpserted;
                 entryTotal += summary.EntriesUpserted;
-                stages.Add(new { stage = $"Voucher category: {category}", status = "complete", detail = $"{summary.VouchersUpserted} voucher(s), {summary.EntriesUpserted} entry line(s)", rows = summary.VouchersUpserted });
+                syncProgress.Update("vouchers", $"Stored {summary.VouchersUpserted} voucher(s) from the complete collection", voucherTotal, entryTotal);
+                stages.Add(new { stage = "Voucher collection (single pass)", status = "complete", detail = $"{summary.VouchersUpserted} voucher(s), {summary.EntriesUpserted} entry line(s)", rows = summary.VouchersUpserted });
             }
-            else stages.Add(new { stage = $"Voucher category: {category}", status = "warning", detail = "No voucher nodes returned by the category filter", rows = 0 });
+            else
+            {
+                stages.Add(new { stage = "Voucher collection (single pass)", status = "warning", detail = "No voucher nodes returned by the collection", rows = 0 });
+                warnings.Add("The voucher collection returned no recognised VOUCHER or DSPVOUCHER nodes.");
+            }
         }
         catch (Exception ex)
         {
-            stages.Add(new { stage = $"Voucher category: {category}", status = "warning", detail = ex.Message, rows = 0 });
-            warnings.Add($"{category} category request failed: {ex.Message}");
+            stages.Add(new { stage = "Voucher collection (single pass)", status = "failed", detail = ex.Message, rows = 0 });
+            warnings.Add($"Voucher collection failed: {ex.Message}");
         }
     }
 
-    if (voucherTotal == 0)
-    {
-        try
-        {
-            var body = await PostTallyAsync(VoucherCollectionXml(full ? null : from, full ? null : to), Encoding.UTF8, "application/xml");
-            var summary = SyncStore.UpsertVoucherXml(body, company, from, to);
-            voucherTotal += summary.VouchersUpserted;
-            entryTotal += summary.EntriesUpserted;
-            stages.Add(new { stage = "Voucher fallback collection", status = summary.VouchersUpserted > 0 ? "complete" : "warning", detail = $"{summary.VouchersUpserted} voucher(s) returned after category fallback", rows = summary.VouchersUpserted });
-            if (summary.VouchersUpserted == 0) warnings.Add("The broad voucher collection also returned no recognised VOUCHER or DSPVOUCHER nodes.");
-        }
-        catch (Exception ex)
-        {
-            stages.Add(new { stage = "Voucher fallback collection", status = "failed", detail = ex.Message, rows = 0 });
-            warnings.Add($"Broad voucher collection failed: {ex.Message}");
-        }
-    }
-
-    // Best-effort raw capture of every master (cost centres, stock items, GST/TDS setup, payroll, ...). Never blocks the sync.
+    // Group hierarchy: exactly ONE small read-only request (all groups with their parent). This is what lets the
+    // chatbot classify custom groups (assets / liabilities) without guessing. No per-object requests are made.
     try
     {
-        var objects = await ObjectCapture.RunAsync(xml => PostTallyAsync(xml, Encoding.UTF8, "application/xml"));
-        stages.Add(new { stage = "Master capture (all objects)", status = objects.Status, detail = objects.Detail, rows = objects.Updated });
-        if (objects.Warning is not null) warnings.Add(objects.Warning);
+        var groups = await ObjectCapture.RunGroupsOnlyAsync(xml => PostTallyAsync(xml, Encoding.UTF8, "application/xml"));
+        stages.Add(new { stage = "Group hierarchy (single request)", status = groups.Status, detail = groups.Detail, rows = groups.Updated });
+        if (groups.Warning is not null) warnings.Add(groups.Warning);
     }
     catch (Exception ex)
     {
-        stages.Add(new { stage = "Master capture (all objects)", status = "warning", detail = ex.Message, rows = 0 });
-        warnings.Add($"Master capture warning: {ex.Message}");
+        stages.Add(new { stage = "Group hierarchy (single request)", status = "warning", detail = ex.Message, rows = 0 });
+        warnings.Add($"Group hierarchy warning: {ex.Message}");
+    }
+
+    // Raw master capture is also opt-in for the same reason: it can generate
+    // many sequential Tally requests and must not destabilize the core sync.
+    if (optionalCaptureEnabled)
+    {
+        try
+        {
+            var objects = await ObjectCapture.RunAsync(xml => PostTallyAsync(xml, Encoding.UTF8, "application/xml"));
+            stages.Add(new { stage = "Master capture (all objects)", status = objects.Status, detail = objects.Detail, rows = objects.Updated });
+            if (objects.Warning is not null) warnings.Add(objects.Warning);
+        }
+        catch (Exception ex)
+        {
+            stages.Add(new { stage = "Master capture (all objects)", status = "warning", detail = ex.Message, rows = 0 });
+            warnings.Add($"Master capture warning: {ex.Message}");
+        }
+    }
+    else
+    {
+        stages.Add(new { stage = "Master capture (all objects)", status = "skipped", detail = "Skipped in safe sync mode to protect TallyPrime availability.", rows = 0 });
     }
 
     stages.Add(new { stage = "Reconciliation", status = voucherTotal > 0 ? "complete" : "warning", detail = $"Local normalized store contains {voucherTotal} voucher(s) from this run" });
+    syncProgress.Complete($"Synchronization completed with {voucherTotal} voucher(s) and {entryTotal} entry line(s)");
     var store = SyncStore.GetStatus();
     return new
     {
@@ -1003,30 +1067,9 @@ static string VoucherCollectionXml(string? from, string? to, string? category = 
         <FETCH>ALLLEDGERENTRIES.LIST.BILLALLOCATIONS.LIST.NAME</FETCH>
         <FETCH>ALLLEDGERENTRIES.LIST.BILLALLOCATIONS.LIST.BILLTYPE</FETCH>
         <FETCH>ALLLEDGERENTRIES.LIST.BILLALLOCATIONS.LIST.AMOUNT</FETCH>
-        <FETCH>ALLLEDGERENTRIES.LIST.BILLALLOCATIONS.LIST.BILLCREDITPERIOD</FETCH>
         <FETCH>LEDGERENTRIES.LIST.BILLALLOCATIONS.LIST.NAME</FETCH>
         <FETCH>LEDGERENTRIES.LIST.BILLALLOCATIONS.LIST.BILLTYPE</FETCH>
         <FETCH>LEDGERENTRIES.LIST.BILLALLOCATIONS.LIST.AMOUNT</FETCH>
-        <FETCH>LEDGERENTRIES.LIST.BILLALLOCATIONS.LIST.BILLCREDITPERIOD</FETCH>
-        <FETCH>ALLINVENTORYENTRIES.LIST</FETCH>
-        <FETCH>ALLINVENTORYENTRIES.LIST.STOCKITEMNAME</FETCH>
-        <FETCH>ALLINVENTORYENTRIES.LIST.BILLEDQTY</FETCH>
-        <FETCH>ALLINVENTORYENTRIES.LIST.ACTUALQTY</FETCH>
-        <FETCH>ALLINVENTORYENTRIES.LIST.RATE</FETCH>
-        <FETCH>ALLINVENTORYENTRIES.LIST.AMOUNT</FETCH>
-        <FETCH>ALLINVENTORYENTRIES.LIST.BATCHALLOCATIONS.LIST.GODOWNNAME</FETCH>
-        <FETCH>INVENTORYENTRIES.LIST</FETCH>
-        <FETCH>INVENTORYENTRIES.LIST.STOCKITEMNAME</FETCH>
-        <FETCH>INVENTORYENTRIES.LIST.BILLEDQTY</FETCH>
-        <FETCH>INVENTORYENTRIES.LIST.ACTUALQTY</FETCH>
-        <FETCH>INVENTORYENTRIES.LIST.RATE</FETCH>
-        <FETCH>INVENTORYENTRIES.LIST.AMOUNT</FETCH>
-        <FETCH>INVENTORYENTRIES.LIST.BATCHALLOCATIONS.LIST.GODOWNNAME</FETCH>
-        <FETCH>PARTYGSTIN</FETCH>
-        <FETCH>PLACEOFSUPPLY</FETCH>
-        <FETCH>GSTREGISTRATIONTYPE</FETCH>
-        <FETCH>REFERENCE</FETCH>
-        <FETCH>EFFECTIVEDATE</FETCH>
           </COLLECTION>
           {(string.IsNullOrWhiteSpace(category) ? "" : $"<SYSTEM TYPE=\"Formula\" NAME=\"Model3VoucherTypeFilter\">$$IsEqual:$VOUCHERTYPENAME:\"{System.Security.SecurityElement.Escape(category)}\"</SYSTEM>")}
     </TDLMESSAGE></TDL>
@@ -1416,11 +1459,96 @@ static async Task JsonAsync(HttpListenerContext context, int status, object valu
     context.Response.Close();
 }
 
+static List<(string From, string To)> DateWindows(string from, string to)
+{
+    if (!DateTime.TryParseExact(from, "yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var start) ||
+        !DateTime.TryParseExact(to, "yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var end) || start > end)
+        return new List<(string From, string To)> { (from, to) };
+    var windows = new List<(string From, string To)>();
+    var cursor = start;
+    while (cursor <= end)
+    {
+        var windowEnd = cursor.AddMonths(3).AddDays(-1);
+        if (windowEnd > end) windowEnd = end;
+        windows.Add((cursor.ToString("yyyyMMdd"), windowEnd.ToString("yyyyMMdd")));
+        cursor = windowEnd.AddDays(1);
+    }
+    return windows;
+}
+
 record XmlProfile(string MediaType, Encoding Encoding, string Payload);
 record LedgerWriteRequest(string Action, string Name, string? Parent, string? OpeningBalance, bool Confirm = false);
 record ImportRequest(string Xml, bool Confirm = false);
 record AiAnswerRequest(string Question, string Intent, string LedgerName, string FromDate, string ToDate, string RequestedFormat, double Confidence, JsonElement Data, string ApiKey);
 record AiPlanRequest(string Question, List<string> AvailableLedgers, string ApiKey);
-
 record LedgerBatchRequest(string[] Ledgers, string? From = null, string? To = null);
 record SyncRequest(string Company, string From = "", string To = "", string Mode = "period");
+
+sealed class SyncProgressState
+{
+    private readonly object gate = new();
+    private string status = "idle";
+    private string stage = "idle";
+    private string detail = "";
+    private string company = "";
+    private int vouchers;
+    private int entries;
+    private DateTimeOffset startedAt;
+    private DateTimeOffset updatedAt;
+
+    public void Start(string requestedCompany, string mode)
+    {
+        lock (gate)
+        {
+            status = "running";
+            stage = "company-discovery";
+            detail = $"Starting {mode} synchronization";
+            company = requestedCompany;
+            vouchers = 0;
+            entries = 0;
+            startedAt = updatedAt = DateTimeOffset.UtcNow;
+        }
+    }
+
+    public void Update(string nextStage, string nextDetail, int? voucherCount = null, int? entryCount = null)
+    {
+        lock (gate)
+        {
+            stage = nextStage;
+            detail = nextDetail;
+            if (voucherCount is not null) vouchers = voucherCount.Value;
+            if (entryCount is not null) entries = entryCount.Value;
+            updatedAt = DateTimeOffset.UtcNow;
+        }
+    }
+
+    public void Complete(string completionDetail)
+    {
+        lock (gate)
+        {
+            status = "complete";
+            stage = "complete";
+            detail = completionDetail;
+            updatedAt = DateTimeOffset.UtcNow;
+        }
+    }
+
+    public void Fail(string error)
+    {
+        lock (gate)
+        {
+            status = "error";
+            stage = "error";
+            detail = error;
+            updatedAt = DateTimeOffset.UtcNow;
+        }
+    }
+
+    public object Snapshot()
+    {
+        lock (gate)
+        {
+            return new { status, stage, detail, company, vouchers, entries, startedAt, updatedAt, elapsedSeconds = startedAt == default ? 0 : (int)(DateTimeOffset.UtcNow - startedAt).TotalSeconds };
+        }
+    }
+}
