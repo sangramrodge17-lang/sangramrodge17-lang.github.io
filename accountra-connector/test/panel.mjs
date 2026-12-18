@@ -1,0 +1,16 @@
+import { startMock } from "./mock-tally.js";
+import { spawn } from "node:child_process";
+const m = await startMock();
+const p = spawn(process.env.EXE ?? "../src/bin/publish/AccountraTallyConnector", ["--panel"], { env: { ...process.env, HOME: process.env.H, TCL_NO_BROWSER: "1", TALLY_URL: m.url }, stdio: ["inherit", "pipe", "inherit"] });
+let out = ""; p.stdout.on("data", d => out += d);
+await new Promise(r => setTimeout(r, 1500));
+const url = out.match(/Control panel: (\S+)/)[1];
+const j = async (path, body) => (await fetch(url + path, body ? { method: "POST", headers: { "Content-Type": "application/json", Origin: new URL(url).origin }, body: JSON.stringify(body) } : {})).json();
+console.log("html", (await (await fetch(url)).text()).includes("Connect to Claude"));
+console.log("404 wrong token", (await fetch(url.replace(/\/[0-9a-f]+\/$/, "/bad/"))).status);
+console.log("evil origin", (await fetch(url + "api/connect", { method: "POST", headers: { Origin: "https://evil.com" } })).status);
+let s = await j("api/state"); console.log(JSON.stringify(s));
+console.log(await j("api/settings", { company: "Demo Traders", allowPosting: true, maxAmount: 50000, tallyUrl: m.url }));
+console.log(await j("api/connect", {}));
+s = await j("api/state"); console.log(JSON.stringify(s.claude), JSON.stringify(s.settings));
+p.kill(); m.srv.close();
