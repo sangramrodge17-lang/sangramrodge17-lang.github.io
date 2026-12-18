@@ -34,7 +34,7 @@ Accountra Tally Connector is a small Windows app that runs next to TallyPrime an
 ## Install
 
 1. Install [Claude Desktop](https://claude.ai/download) and sign in.
-2. Download `AccountraTallyConnector-2.4.0.zip` from **Releases**, unzip it and run `AccountraTallyConnector.exe`.
+2. Download [`AccountraTallyConnector-2.4.0.zip`](download/AccountraTallyConnector-2.4.0.zip), unzip it and run `AccountraTallyConnector.exe`.
 3. Click **Connect**. The app installs itself into Claude Desktop and restarts Claude.
 4. Keep TallyPrime open (with port 9000 enabled) and ask Claude: *"Check my Tally connection"*.
 
