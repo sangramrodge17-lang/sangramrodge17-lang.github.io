@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Accountra Connector · Bridge between TallyPrime and AI</title>
+<meta name="description" content="Accountra Tally Connector links TallyPrime on your PC to AI models like Claude: live reports, entries with your approval, bulk ledgers and Excel export.">
+<style>
+:root{--navy:#0d2453;--ink:#1b2433;--muted:#5b6575;--line:#e3e7ee;--bg:#f5f7fb;--blue:#1d4ed8}
+*{box-sizing:border-box}
+body{margin:0;font-family:Inter,"Segoe UI",system-ui,-apple-system,sans-serif;color:var(--ink);background:var(--bg);line-height:1.55}
+header{background:var(--navy);color:#fff}
+.wrap{max-width:1040px;margin:0 auto;padding:0 24px}
+.bar{display:flex;align-items:center;gap:12px;height:64px}
+.mark{width:34px;height:34px;border-radius:8px;background:#fff;color:var(--navy);display:flex;align-items:center;justify-content:center;font:700 19px Georgia,serif}
+.bar b{font-size:18px}.bar span{opacity:.75;font-size:18px}
+.hero{padding:56px 0 40px}
+.hero h1{font-size:40px;line-height:1.15;margin:0 0 14px;letter-spacing:-.02em}
+.hero p{font-size:18px;color:#cdd6e6;max-width:640px;margin:0 0 28px}
+.btn{display:inline-flex;align-items:center;gap:10px;background:#fff;color:var(--navy);text-decoration:none;font-weight:600;padding:13px 22px;border-radius:9px}
+.btn.alt{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.35);margin-left:10px}
+.meta{margin-top:14px;font-size:13px;color:#aab6cc}
+.shot{margin:-8px auto 0;max-width:1040px;padding:0 24px}
+.shot img{width:100%;border-radius:12px;border:1px solid var(--line);box-shadow:0 18px 40px rgba(13,36,83,.16);display:block}
+section{padding:48px 0 8px}
+h2{font-size:24px;margin:0 0 18px;letter-spacing:-.01em}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:20px}
+.card h3{margin:0 0 6px;font-size:16px}.card p{margin:0;color:var(--muted);font-size:14.5px}
+.flow{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.node{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px 20px;text-align:center;flex:1;min-width:170px}
+.node.mid{background:var(--navy);color:#fff;border-color:var(--navy)}
+.node small{display:block;color:var(--muted);font-size:13px}.node.mid small{color:#cdd6e6}
+.arrow{color:var(--muted);font-size:22px}
+ol{padding-left:20px;margin:0}ol li{margin:0 0 10px}
+code{background:#eef1f6;padding:1px 6px;border-radius:5px;font-size:13.5px}
+footer{padding:40px 0;color:var(--muted);font-size:13px;text-align:center}
+@media(max-width:640px){.hero h1{font-size:30px}.btn.alt{margin:10px 0 0}.arrow{display:none}}
+</style>
+</head>
+<body>
+<header>
+ <div class="wrap bar"><div class="mark">A</div><b>Accountra</b><span>Connector</span></div>
+ <div class="wrap hero">
+  <h1>The bridge between TallyPrime and AI</h1>
+  <p>TallyPrime runs on your own computer, so AI models on the internet can't reach it by themselves. Accountra Connector sits next to Tally and connects it to your AI model in one click.</p>
+  <a class="btn" href="download/AccountraTallyConnector-2.4.0.zip" download>&#8595; Download for Windows</a>
+  <a class="btn alt" href="https://github.com/sangramrodge17-lang/sangramrodge17-lang.github.io/tree/main/accountra-connector">View source</a>
+  <div class="meta">Version 2.4.0 · Windows 10 or 11 · TallyPrime with port 9000 enabled</div>
+ </div>
+</header>
+<div class="shot"><img src="docs/panel.png" alt="Accountra Tally Connector control panel"></div>
+
+<div class="wrap">
+<section>
+ <h2>How it works</h2>
+ <div class="flow">
+  <div class="node"><b>AI model</b><small>You ask in plain English</small></div>
+  <div class="arrow">&#8644;</div>
+  <div class="node mid"><b>Accountra Connector</b><small>Runs on your PC, translates requests</small></div>
+  <div class="arrow">&#8644;</div>
+  <div class="node"><b>TallyPrime</b><small>Your live company data</small></div>
+ </div>
+</section>
+
+<section>
+ <h2>What you can do</h2>
+ <div class="grid">
+  <div class="card"><h3>Live reports</h3><p>Trial Balance, Balance Sheet, P&amp;L, Day Book, bills receivable and payable, stock summary and more, straight from Tally.</p></div>
+  <div class="card"><h3>Entries with approval</h3><p>Payments, receipts, journals and more. Every entry is previewed first and saved only after you approve it.</p></div>
+  <div class="card"><h3>Ledgers in bulk</h3><p>Create or alter ledgers, with GSTIN, address and opening balance, up to thousands at a time.</p></div>
+  <div class="card"><h3>Excel export</h3><p>Ledgers, vouchers or any report, exported in the layout you ask for.</p></div>
+ </div>
+</section>
+
+<section>
+ <h2>Built-in safeguards</h2>
+ <div class="grid">
+  <div class="card"><h3>Read-only by default</h3><p>Posting stays off until you turn it on in the app.</p></div>
+  <div class="card"><h3>Preview before saving</h3><p>Debit must equal credit, ledgers must exist, and each preview can be used only once.</p></div>
+  <div class="card"><h3>Nothing deleted</h3><p>The connector can't delete data, and every change is logged with Tally's voucher ID.</p></div>
+ </div>
+</section>
+
+<section>
+ <h2>Get started</h2>
+ <div class="card"><ol>
+  <li>Install <a href="https://claude.ai/download">Claude Desktop</a> and sign in.</li>
+  <li>Download the zip above, unzip it and run <code>AccountraTallyConnector.exe</code>.</li>
+  <li>Click <b>Connect</b>. The app links itself to your AI model and restarts it.</li>
+  <li>Open TallyPrime with your company and ask: <i>"Check my Tally connection"</i>.</li>
+ </ol></div>
+</section>
+</div>
+<footer>Accountra Connector · runs locally on your computer</footer>
+</body>
+</html>
